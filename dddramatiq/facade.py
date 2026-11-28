@@ -1,5 +1,6 @@
 import glob
 import importlib
+import inspect
 import os
 from abc import ABC
 from collections.abc import Generator
@@ -14,6 +15,9 @@ from dramatiq.asyncio import async_to_sync
 
 from dddramatiq.actor_middlewares.base import BaseActorMiddleware
 from dddramatiq.decorators.cron_decorator import CRONTAB_ATTRIBUTE
+
+# Set on an actor a facade has wrapped in its middlewares, so no facade wraps it again
+WRAPPED_ATTRIBUTE = '__dddramatiq_wrapped__'
 
 
 @dataclass
@@ -67,7 +71,8 @@ class BaseDramatiqFacade(ABC):
         # Usage in other modules
         from config.entrypoints.dramatiq.config import dramatiq_facade_impl
 
-        dramatiq_facade_impl.send_task(task_name='my_task', arg1='value')
+        dramatiq_facade_impl.send_task('my_task', arg1='value')
+        dramatiq_facade_impl.send_task('my_task', arg1='value', delay=timedelta(minutes=5))
     """
 
     base_dir: ClassVar[str]
@@ -111,7 +116,10 @@ class BaseDramatiqFacade(ABC):
         This method:
         1. Scans directories for task modules based on the configured pattern
         2. Imports all found modules to register actors
-        3. Wraps actors with async_to_sync and db connection closer
+        3. Wraps every actor of the broker in the actor middlewares
+
+        Actors are async functions: a sync one raises `TypeError`. An actor is wrapped once, by the facade that
+        set it up first; another facade on the same broker leaves it as it is.
         """
         if self._is_setup:
             return
@@ -120,21 +128,28 @@ class BaseDramatiqFacade(ABC):
             importlib.import_module(module_name)
 
         for actor in get_broker().actors.values():
-            fn = actor.fn.__wrapped__  # ty: ignore[unresolved-attribute]
+            if getattr(actor, WRAPPED_ATTRIBUTE, False):
+                continue
+            # dramatiq keeps the coroutine function of an async actor behind its sync wrapper
+            fn = getattr(actor.fn, '__wrapped__', None)
+            if not inspect.iscoroutinefunction(fn):
+                raise TypeError(f"Actor '{actor.actor_name}' must be an async function")
             for middleware in reversed(self.actor_middlewares):
                 fn = middleware.wrap(fn)
             actor.fn = async_to_sync(fn)
+            setattr(actor, WRAPPED_ATTRIBUTE, True)
 
         self._is_setup = True
 
-    def send_task(self, task_name: str, delay: int | timedelta | None = None, *args: Any, **kwargs: Any) -> None:
+    def send_task(self, task_name: str, *args: Any, delay: int | timedelta | None = None, **kwargs: Any) -> None:
         """
         Send a task to the broker queue.
 
         Args:
             task_name: Name of the registered actor/task.
-            delay: Optional delay before task execution (int in ms or timedelta).
             *args: Positional arguments for the task.
+            delay: Optional delay before task execution (int in ms or timedelta). Keyword only: everything
+                positional after the name goes to the task.
             **kwargs: Keyword arguments for the task.
         """
         actor = self.broker.get_actor(task_name)

@@ -153,7 +153,7 @@ class TestTaskLoggingMiddleware(IsolatedAsyncioTestCase):
         # Assert
         self.assertEqual(logs, [{'message': 'Started task cleanup_task'}, {'message': 'Finished task cleanup_task'}])
 
-    async def test_failure_is_logged_and_raised(self):
+    async def test_failure_is_a_warning_with_the_error_and_is_raised(self):
         # Arrange
         async def failing_task(order_id: int) -> None:  # noqa: ARG001
             raise RuntimeError('boom')
@@ -162,11 +162,12 @@ class TestTaskLoggingMiddleware(IsolatedAsyncioTestCase):
         with self.assertLogs(LOGGER, level=logging.INFO) as captured, self.assertRaisesRegex(RuntimeError, 'boom'):
             await self.middleware(failing_task, 7)
 
-        # Assert
-        self.assertEqual(
-            [record.msg for record in captured.records],
-            [{'message': 'Started task failing_task', 'order_id': 7}, {'message': 'Failed task failing_task', 'order_id': 7}],
-        )
+        # Assert: no traceback, dramatiq logs the error itself
+        started, failed = captured.records
+        self.assertEqual(started.msg, {'message': 'Started task failing_task', 'order_id': 7})
+        self.assertEqual(failed.msg, {'message': 'Failed task failing_task', 'error': "RuntimeError('boom')", 'order_id': 7})
+        self.assertEqual((started.levelno, failed.levelno), (logging.INFO, logging.WARNING))
+        self.assertIsNone(failed.exc_info)
 
     async def test_retry_is_not_a_failure(self):
         # Arrange
@@ -180,27 +181,55 @@ class TestTaskLoggingMiddleware(IsolatedAsyncioTestCase):
         # Assert
         self.assertEqual([record.msg for record in captured.records], [{'message': 'Started task retrying_task'}])
 
-    async def test_arguments_that_cannot_be_named_are_reported_and_skipped(self):
-        # Arrange: more positional arguments than the function names
-        async def bare_task(*args: Any) -> None: ...
+    async def test_arguments_are_named_by_the_signature(self):
+        # Arrange: no annotations, a default that is not passed, a keyword-only parameter, extra positionals
+        async def loose_task(order_id, note='', *rest, urgent=False):  # noqa: ANN001, ARG001
+            return None
 
-        del bare_task.__annotations__['args']
-        del bare_task.__annotations__['return']
+        # Act
+        _, logs = await self.run_logged(loose_task, 7, 'gift', 'a', 'b', urgent=True)
 
+        # Assert: what was passed, by name; the extra positionals are a tuple and are left out
+        self.assertEqual(logs[0], {'message': 'Started task loose_task', 'order_id': 7, 'note': 'gift', 'urgent': True})
+
+    async def test_result_over_the_limit_is_logged_by_its_type_and_size(self):
+        # Arrange
+        middleware = TaskLoggingMiddleware(max_result_log_size=20)
+
+        async def report_task() -> list[int]:
+            return list(range(100))
+
+        async def count_task() -> dict:
+            return {'updated': 5}
+
+        # Act
+        with self.assertLogs(LOGGER, level=logging.INFO) as captured:
+            await middleware(report_task)
+            await middleware(count_task)
+
+        # Assert
+        finished = [cast('dict', record.msg) for record in captured.records if 'Finished' in str(record.msg)]
+        self.assertEqual(finished[0]['result'], {'type': 'list', 'size': len(repr(list(range(100))))})
+        self.assertEqual(finished[1]['result'], {'updated': 5})
+
+    async def test_default_result_limit(self):
+        # Act & Assert
+        self.assertEqual(self.middleware.max_result_log_size, 1000)
+
+    async def test_arguments_that_cannot_be_bound_are_reported_and_skipped(self):
+        # Arrange: a callable whose signature cannot be read
         class Unreadable:
             __name__ = 'unreadable_task'
 
             @property
-            def __annotations__(self) -> dict:
-                raise RuntimeError('no annotations')
+            def __signature__(self) -> None:
+                raise RuntimeError('no signature')
 
             async def __call__(self) -> None: ...
 
         # Act
-        _, bare_logs = await self.run_logged(bare_task, 1, 2)
-        _, unreadable_logs = await self.run_logged(Unreadable())
+        _, logs = await self.run_logged(Unreadable())
 
         # Assert
-        self.assertEqual(bare_logs[0], {'message': 'Started task bare_task'})
-        self.assertEqual(unreadable_logs[0], {'message': 'Getting params in dramatiq task failed', 'error': 'no annotations'})
-        self.assertEqual(unreadable_logs[1], {'message': 'Started task unreadable_task'})
+        self.assertEqual(logs[0], {'message': 'Getting params in dramatiq task failed', 'error': 'no signature'})
+        self.assertEqual(logs[1], {'message': 'Started task unreadable_task'})

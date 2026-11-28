@@ -105,7 +105,7 @@ async def order_expire_periodic_task() -> None: ...
 | Method | What it does |
 |---|---|
 | `setup_tasks()` | Imports every module the pattern matches and wraps every actor of the broker in the actor middlewares. Runs once; what the worker and the scheduler call on start |
-| `send_task(task_name, delay, *args, **kwargs)` | Enqueues a message for the actor with its queue, priority and options. `delay` is milliseconds or a `timedelta`, `None` or 0 for none |
+| `send_task(task_name, *args, delay=None, **kwargs)` | Enqueues a message for the actor with its queue, priority and options. `delay` is keyword only, milliseconds or a `timedelta`; everything else goes to the task |
 | `run_task_sync(task_name, *args, **kwargs)` | Runs the actor in place, through the middlewares, and returns its result. Needs the event loop thread of `AsyncIO`, so it works inside a worker; elsewhere dramatiq raises `RuntimeError` |
 | `get_cron_jobs()` | Yields `(job_path, crontab, job_name)` for every actor marked with `@cron` |
 | `broker` | The global broker, `dramatiq.get_broker()` |
@@ -114,8 +114,15 @@ async def order_expire_periodic_task() -> None: ...
   real broker would deliver: a tuple arrives as a list, and a value JSON cannot carry raises `TypeError`.
 - A process that never called `setup_tasks()`, a script or a test, gets it on the first `send_task`,
   `run_task_sync` or `get_cron_jobs`.
+- Actors are async functions: a sync actor on the broker makes `setup_tasks()` raise `TypeError` with its name.
+  An actor is wrapped once, by the facade that set it up first.
 - Declare the facade in a module that imports no task: importing it costs nothing, and the tasks are imported
   when the process sets them up.
+
+```python
+dramatiq_facade_impl.send_task('order_create_task', order_id)
+dramatiq_facade_impl.send_task('order_create_task', order_id=order_id, delay=timedelta(minutes=5))
+```
 
 A scheduler turns the cron jobs into triggers. With APScheduler:
 
@@ -152,9 +159,11 @@ class TimingMiddleware(BaseActorMiddleware):
   when the run is over, failed or not. The registry and its model are the application's.
 - `SentryTagsMiddleware(log_properties_registry)` tags the Sentry scope of the run with the properties, nested
   fields flattened with dots, `None` left out. The registry must hold a pydantic model. List it after the manager.
-- `TaskLoggingMiddleware()` logs `Started task <name>` and `Finished task <name>` (with `result` when there is
-  one) or `Failed task <name>`, each a dict with the scalar arguments of the run under their names. A `Retry` is
-  not logged as a failure.
+- `TaskLoggingMiddleware(max_result_log_size=1000)` logs `Started task <name>`, then `Finished task <name>` with
+  `result` when there is one, or `Failed task <name>` with `error`, each a dict with the scalar arguments of the
+  run under the names of their parameters. A result whose repr is longer than the limit is logged by its type and
+  size. A failure is a warning without the traceback: dramatiq logs the error itself, and a second ERROR record
+  would be a second event in Sentry. A `Retry` is not logged as a failure.
 
 ## Broker middlewares
 
