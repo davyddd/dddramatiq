@@ -22,11 +22,11 @@ _shutting_down = Event()
 
 class HealthCheck(Middleware):
     """
-    A liveness endpoint for a worker. Every worker process checks itself every `DRAMATIQ_HEALTH_PING_INTERVAL`
-    seconds (10): all its worker threads are alive and its event loop answers; a process that passes writes the
-    moment to a file. One more process, forked by dramatiq, serves `/livez`, `/readyz` and `/startupz` on port
-    `DRAMATIQ_HEALTH_PORT` (9192): 200 while every worker file is fresher than `DRAMATIQ_HEALTH_STALE_THRESHOLD`
-    seconds (60), 503 with the reasons otherwise.
+    A liveness endpoint for a worker. Every worker process checks itself on boot and then every
+    `DRAMATIQ_HEALTH_PING_INTERVAL` seconds (10): all its worker threads are alive and its event loop answers; a
+    process that passes writes the moment to a file. One more process, forked by dramatiq, serves `/livez`,
+    `/readyz` and `/startupz` on port `DRAMATIQ_HEALTH_PORT` (9192): 200 while every worker file is fresher than
+    `DRAMATIQ_HEALTH_STALE_THRESHOLD` seconds (60), 503 with the reasons otherwise.
 
     The settings are environment variables, read on import: the server runs in a process of its own that
     dramatiq starts by the import path of the function, so nothing set on the instance would reach it. The
@@ -57,35 +57,44 @@ async def _ping():
     return True
 
 
+def _is_worker_healthy(pid: int, worker, logger) -> bool:
+    # Check 1: all WorkerThreads alive
+    dead_threads = [t for t in worker.workers if not t.is_alive()]
+    if dead_threads:
+        logger.warning(f'Dead worker threads detected: {len(dead_threads)}/{len(worker.workers)} for worker {pid}')
+        return False
+
+    # Check 2: event loop responsive
+    event_loop_thread = get_event_loop_thread()
+    if event_loop_thread is None:
+        return False
+
+    try:
+        future = asyncio.run_coroutine_threadsafe(_ping(), event_loop_thread.loop)
+        future.result(timeout=HEALTH_PING_INTERVAL)
+    except (TimeoutError, RuntimeError):
+        logger.warning(f'Event loop ping failed for worker {pid}')
+        return False
+
+    return True
+
+
 def _health_pinger(pid: int, worker):
     logger = get_logger(__name__, f'HealthPinger({pid})')
     path = os.path.join(HEALTH_DIR, f'worker-{pid}')
     tmp_path = os.path.join(HEALTH_DIR, f'.worker-{pid}.tmp')
 
-    # `wait` returns True when shutdown is signalled, so we exit before logging dead threads torn down by SIGTERM.
-    while not _shutting_down.wait(HEALTH_PING_INTERVAL):
-        # Check 1: all WorkerThreads alive
-        dead_threads = [t for t in worker.workers if not t.is_alive()]
-        if dead_threads:
-            logger.warning(f'Dead worker threads detected: {len(dead_threads)}/{len(worker.workers)} for worker {pid}')
-            continue
+    # The first check runs at once: a worker that has just booted is healthy without waiting for an interval
+    while True:
+        if _is_worker_healthy(pid, worker, logger):
+            # The ping is replaced in one step: the server never reads a half-written file
+            with open(tmp_path, 'w') as f:
+                f.write(str(time.time()))
+            os.replace(tmp_path, path)
 
-        # Check 2: event loop responsive
-        event_loop_thread = get_event_loop_thread()
-        if event_loop_thread is None:
-            continue
-
-        try:
-            future = asyncio.run_coroutine_threadsafe(_ping(), event_loop_thread.loop)
-            future.result(timeout=HEALTH_PING_INTERVAL)
-        except (TimeoutError, RuntimeError):
-            logger.warning(f'Event loop ping failed for worker {pid}')
-            continue
-
-        # Both checks passed. The ping is replaced in one step: the server never reads a half-written file
-        with open(tmp_path, 'w') as f:
-            f.write(str(time.time()))
-        os.replace(tmp_path, path)
+        # `wait` returns True when shutdown is signalled, so we exit before logging dead threads torn down by SIGTERM
+        if _shutting_down.wait(HEALTH_PING_INTERVAL):
+            return
 
 
 def _cleanup_stale_files():
