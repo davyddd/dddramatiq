@@ -1,0 +1,10 @@
+# Changes here will be overwritten by Copier; do NOT edit manually.
+_commit: v0.0.13
+_src_path: gh:davyddd/dd-lib-stub
+copyright_year: 2026
+max_python_version: '3.15'
+min_python_version: '3.11'
+package_description: 'Dramatiq helpers: a task facade with actor middlewares, cron tasks and broker middlewares for health checks, metrics and async shutdown'
+package_keywords: python, dddramatiq, dramatiq, asyncio, background tasks, task queue, worker, cron, health check, prometheus, middleware, sentry
+package_name: dddramatiq
+test_matrix: '{"dramatiq": ["dramatiq<2.1", "dramatiq<2.3"], "sentry-sdk": ["sentry-sdk<3", "sentry-sdk<4"]}'

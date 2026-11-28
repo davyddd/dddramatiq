@@ -1,0 +1,7 @@
+services:
+    dddramatiq:
+        build:
+            context: ./
+            dockerfile: ./Dockerfile
+        volumes:
+            - .:/src
