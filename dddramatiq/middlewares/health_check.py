@@ -60,6 +60,7 @@ async def _ping():
 def _health_pinger(pid: int, worker):
     logger = get_logger(__name__, f'HealthPinger({pid})')
     path = os.path.join(HEALTH_DIR, f'worker-{pid}')
+    tmp_path = os.path.join(HEALTH_DIR, f'.worker-{pid}.tmp')
 
     # `wait` returns True when shutdown is signalled, so we exit before logging dead threads torn down by SIGTERM.
     while not _shutting_down.wait(HEALTH_PING_INTERVAL):
@@ -81,9 +82,10 @@ def _health_pinger(pid: int, worker):
             logger.warning(f'Event loop ping failed for worker {pid}')
             continue
 
-        # Both checks passed
-        with open(path, 'w') as f:
+        # Both checks passed. The ping is replaced in one step: the server never reads a half-written file
+        with open(tmp_path, 'w') as f:
             f.write(str(time.time()))
+        os.replace(tmp_path, path)
 
 
 def _cleanup_stale_files():

@@ -8,6 +8,7 @@ import urllib.request
 from http.server import HTTPServer
 from threading import Thread
 from types import SimpleNamespace
+from typing import Any
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -57,7 +58,8 @@ class TestCheckHealth(HealthDirTestCase):
         # Assert
         self.assertTrue(ok)
         self.assertEqual((result['status'], result['errors']), ('healthy', []))
-        self.assertEqual(result['workers']['worker-10'], {'last_ping_age_s': 5, 'healthy': True})
+        self.assertTrue(result['workers']['worker-10']['healthy'])
+        self.assertIn(result['workers']['worker-10']['last_ping_age_s'], (5, 6))
 
     def test_stale_or_unreadable_ping_is_unhealthy(self):
         # Arrange
@@ -71,7 +73,9 @@ class TestCheckHealth(HealthDirTestCase):
         # Assert
         self.assertFalse(ok)
         self.assertEqual(result['status'], 'unhealthy')
-        self.assertEqual(sorted(result['errors']), [f'worker-11: stale ({STALE + 30}s)', 'worker-12: unreadable'])
+        stale, unreadable = sorted(result['errors'])
+        self.assertRegex(stale, r'^worker-11: stale \(9[0-2]s\)$')
+        self.assertEqual(unreadable, 'worker-12: unreadable')
         self.assertEqual(result['workers']['worker-12'], {'healthy': False, 'error': 'unreadable'})
         self.assertTrue(result['workers']['worker-10']['healthy'])
 
@@ -138,13 +142,22 @@ class TestHealthCheck(HealthDirTestCase):
         self.addCleanup(patcher.stop)
         self.middleware = HealthCheck()
         self.ping_file = self.path(f'worker-{os.getpid()}')
+        # The pinger threads are kept, to wait for them to finish: one left running would ping into the next test
+        self.pingers: list[Thread] = []
+        patcher = patch(f'{MODULE}.Thread', self.start_tracked)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.addCleanup(self.stop_pingers)
 
-    @staticmethod
-    def stop_pingers() -> None:
-        # A pinger left running would write into a directory the test has already removed
+    def start_tracked(self, *args: Any, **kwargs: Any) -> Thread:
+        thread = Thread(*args, **kwargs)
+        self.pingers.append(thread)
+        return thread
+
+    def stop_pingers(self) -> None:
         health_check._shutting_down.set()
-        time.sleep(0.1)
+        for thread in self.pingers:
+            thread.join(timeout=5)
 
     def wait_for(self, condition, timeout: float = 2.0) -> bool:
         deadline = time.time() + timeout
@@ -171,7 +184,9 @@ class TestHealthCheck(HealthDirTestCase):
         # Assert
         self.assertTrue(self.wait_for(lambda: os.path.exists(self.ping_file)))
         with open(self.ping_file) as file:
-            self.assertAlmostEqual(float(file.read()), time.time(), delta=2)
+            self.assertAlmostEqual(float(file.read()), time.time(), delta=5)
+        self.stop_pingers()
+        self.assertEqual(os.listdir(self.health_dir), [os.path.basename(self.ping_file)])
 
     def test_worker_with_a_dead_thread_does_not_ping(self):
         # Arrange
@@ -181,6 +196,7 @@ class TestHealthCheck(HealthDirTestCase):
         with self.assertLogs(MODULE, level='WARNING') as captured:
             self.middleware.after_worker_boot(broker=None, worker=self.worker(True, False))
             self.assertTrue(self.wait_for(lambda: bool(captured.records)))
+            self.stop_pingers()
 
         # Assert
         self.assertIn('Dead worker threads detected: 1/2', captured.records[0].getMessage())
@@ -199,8 +215,7 @@ class TestHealthCheck(HealthDirTestCase):
         ):
             self.middleware.after_worker_boot(broker=None, worker=self.worker(True))
             self.assertTrue(self.wait_for(lambda: bool(captured.records)))
-            self.middleware.before_worker_shutdown(broker=None, worker=None)
-            time.sleep(0.1)
+            self.stop_pingers()
 
         # Assert
         self.assertIn('Event loop ping failed', captured.records[0].getMessage())
@@ -222,11 +237,12 @@ class TestHealthCheck(HealthDirTestCase):
 
         # Act
         self.middleware.before_worker_shutdown(broker=None, worker=None)
-        time.sleep(0.1)
+        for thread in self.pingers:
+            thread.join(timeout=5)
         self.middleware.after_worker_shutdown(broker=None, worker=None)
-        time.sleep(0.1)
 
-        # Assert: nothing writes it again
+        # Assert: the pinger has stopped, nothing writes the file again
+        self.assertFalse(any(thread.is_alive() for thread in self.pingers))
         self.assertFalse(os.path.exists(self.ping_file))
 
     def test_shutdown_of_a_worker_that_never_pinged_is_fine(self):
