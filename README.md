@@ -159,9 +159,11 @@ class TimingMiddleware(BaseActorMiddleware):
   when the run is over, failed or not. The registry and its model are the application's.
 - `SentryTagsMiddleware(log_properties_registry)` tags the Sentry scope of the run with the properties, nested
   fields flattened with dots, `None` left out. The registry must hold a pydantic model. List it after the manager.
-- `TaskLoggingMiddleware()` logs `Started task <name>` and `Finished task <name>` (with `result` when there is
-  one) or `Failed task <name>`, each a dict with the scalar arguments of the run under their names. A `Retry` is
-  not logged as a failure.
+- `TaskLoggingMiddleware(max_result_log_size=1000)` logs `Started task <name>`, then `Finished task <name>` with
+  `result` when there is one, or `Failed task <name>` with `error`, each a dict with the scalar arguments of the
+  run under the names of their parameters. A result whose repr is longer than the limit is logged by its type and
+  size. A failure is a warning without the traceback: dramatiq logs the error itself, and a second ERROR record
+  would be a second event in Sentry. A `Retry` is not logged as a failure.
 
 ## Broker middlewares
 
