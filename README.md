@@ -105,7 +105,7 @@ async def order_expire_periodic_task() -> None: ...
 | Method | What it does |
 |---|---|
 | `setup_tasks()` | Imports every module the pattern matches and wraps every actor of the broker in the actor middlewares. Runs once; what the worker and the scheduler call on start |
-| `send_task(task_name, delay, *args, **kwargs)` | Enqueues a message for the actor with its queue, priority and options. `delay` is milliseconds or a `timedelta`, `None` or 0 for none |
+| `send_task(task_name, *args, delay=None, **kwargs)` | Enqueues a message for the actor with its queue, priority and options. `delay` is keyword only, milliseconds or a `timedelta`; everything else goes to the task |
 | `run_task_sync(task_name, *args, **kwargs)` | Runs the actor in place, through the middlewares, and returns its result. Needs the event loop thread of `AsyncIO`, so it works inside a worker; elsewhere dramatiq raises `RuntimeError` |
 | `get_cron_jobs()` | Yields `(job_path, crontab, job_name)` for every actor marked with `@cron` |
 | `broker` | The global broker, `dramatiq.get_broker()` |
@@ -116,6 +116,11 @@ async def order_expire_periodic_task() -> None: ...
   `run_task_sync` or `get_cron_jobs`.
 - Declare the facade in a module that imports no task: importing it costs nothing, and the tasks are imported
   when the process sets them up.
+
+```python
+dramatiq_facade_impl.send_task('order_create_task', order_id)
+dramatiq_facade_impl.send_task('order_create_task', order_id=order_id, delay=timedelta(minutes=5))
+```
 
 A scheduler turns the cron jobs into triggers. With APScheduler:
 

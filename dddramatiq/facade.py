@@ -67,7 +67,8 @@ class BaseDramatiqFacade(ABC):
         # Usage in other modules
         from config.entrypoints.dramatiq.config import dramatiq_facade_impl
 
-        dramatiq_facade_impl.send_task(task_name='my_task', arg1='value')
+        dramatiq_facade_impl.send_task('my_task', arg1='value')
+        dramatiq_facade_impl.send_task('my_task', arg1='value', delay=timedelta(minutes=5))
     """
 
     base_dir: ClassVar[str]
@@ -127,14 +128,15 @@ class BaseDramatiqFacade(ABC):
 
         self._is_setup = True
 
-    def send_task(self, task_name: str, delay: int | timedelta | None = None, *args: Any, **kwargs: Any) -> None:
+    def send_task(self, task_name: str, *args: Any, delay: int | timedelta | None = None, **kwargs: Any) -> None:
         """
         Send a task to the broker queue.
 
         Args:
             task_name: Name of the registered actor/task.
-            delay: Optional delay before task execution (int in ms or timedelta).
             *args: Positional arguments for the task.
+            delay: Optional delay before task execution (int in ms or timedelta). Keyword only: everything
+                positional after the name goes to the task.
             **kwargs: Keyword arguments for the task.
         """
         actor = self.broker.get_actor(task_name)
