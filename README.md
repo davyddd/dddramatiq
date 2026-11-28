@@ -114,6 +114,8 @@ async def order_expire_periodic_task() -> None: ...
   real broker would deliver: a tuple arrives as a list, and a value JSON cannot carry raises `TypeError`.
 - A process that never called `setup_tasks()`, a script or a test, gets it on the first `send_task`,
   `run_task_sync` or `get_cron_jobs`.
+- Actors are async functions: a sync actor on the broker makes `setup_tasks()` raise `TypeError` with its name.
+  An actor is wrapped once, by the facade that set it up first.
 - Declare the facade in a module that imports no task: importing it costs nothing, and the tasks are imported
   when the process sets them up.
 

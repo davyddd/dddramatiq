@@ -1,5 +1,6 @@
 import glob
 import importlib
+import inspect
 import os
 from abc import ABC
 from collections.abc import Generator
@@ -14,6 +15,9 @@ from dramatiq.asyncio import async_to_sync
 
 from dddramatiq.actor_middlewares.base import BaseActorMiddleware
 from dddramatiq.decorators.cron_decorator import CRONTAB_ATTRIBUTE
+
+# Set on an actor a facade has wrapped in its middlewares, so no facade wraps it again
+WRAPPED_ATTRIBUTE = '__dddramatiq_wrapped__'
 
 
 @dataclass
@@ -112,7 +116,10 @@ class BaseDramatiqFacade(ABC):
         This method:
         1. Scans directories for task modules based on the configured pattern
         2. Imports all found modules to register actors
-        3. Wraps actors with async_to_sync and db connection closer
+        3. Wraps every actor of the broker in the actor middlewares
+
+        Actors are async functions: a sync one raises `TypeError`. An actor is wrapped once, by the facade that
+        set it up first; another facade on the same broker leaves it as it is.
         """
         if self._is_setup:
             return
@@ -121,10 +128,16 @@ class BaseDramatiqFacade(ABC):
             importlib.import_module(module_name)
 
         for actor in get_broker().actors.values():
-            fn = actor.fn.__wrapped__  # ty: ignore[unresolved-attribute]
+            if getattr(actor, WRAPPED_ATTRIBUTE, False):
+                continue
+            # dramatiq keeps the coroutine function of an async actor behind its sync wrapper
+            fn = getattr(actor.fn, '__wrapped__', None)
+            if not inspect.iscoroutinefunction(fn):
+                raise TypeError(f"Actor '{actor.actor_name}' must be an async function")
             for middleware in reversed(self.actor_middlewares):
                 fn = middleware.wrap(fn)
             actor.fn = async_to_sync(fn)
+            setattr(actor, WRAPPED_ATTRIBUTE, True)
 
         self._is_setup = True
 

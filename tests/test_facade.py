@@ -134,6 +134,38 @@ class TestFacade(BrokerTestCase):
         # Assert: the middlewares wrap an actor once
         self.assertEqual(CALLS, ['outer in', 'inner in', 'inner out', 'outer out'])
 
+    def test_another_facade_does_not_wrap_the_actors_again(self):
+        # Arrange
+        class SecondFacade(BaseDramatiqFacade):
+            base_dir = self.base_dir
+            module_pattern = 'facade_app.*.infrastructure.ports.tasks'
+            actor_middlewares = (Recording('second'),)
+
+        self.facade.setup_tasks()
+
+        # Act
+        SecondFacade().run_task_sync('profile_sync_task', 'p-1')
+
+        # Assert: the actors keep the middlewares of the facade that set them up first
+        self.assertEqual(CALLS, ['outer in', 'inner in', 'inner out', 'outer out'])
+
+    def test_sync_actor_is_refused_by_name(self):
+        # Arrange
+        self.write_module(
+            'facade_app.legacy_context.infrastructure.ports.tasks',
+            """
+            import dramatiq
+
+
+            @dramatiq.actor
+            def legacy_sync_task() -> None: ...
+            """,
+        )
+
+        # Act & Assert
+        with self.assertRaisesRegex(TypeError, "Actor 'legacy_sync_task' must be an async function"):
+            self.facade.setup_tasks()
+
     def test_first_use_sets_the_tasks_up(self):
         # Act: no `setup_tasks()` before
         self.facade.send_task('profile_sync_task', 'p-1')
