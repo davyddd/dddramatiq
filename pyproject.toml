@@ -1,7 +1,7 @@
 [project]
 name = "dddramatiq"
 description = "Dramatiq helpers: a task facade with actor middlewares, cron tasks and broker middlewares for health checks, metrics and async shutdown"
-version = "0.0.1"
+version = "0.0.2"
 authors = [{ name = "davyddd" }]
 license = "MIT"
 license-files = ["LICENSE"]

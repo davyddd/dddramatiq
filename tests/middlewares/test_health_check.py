@@ -188,6 +188,21 @@ class TestHealthCheck(HealthDirTestCase):
         self.stop_pingers()
         self.assertEqual(os.listdir(self.health_dir), [os.path.basename(self.ping_file)])
 
+    def test_first_ping_does_not_wait_for_the_interval(self):
+        # Arrange: an interval no test would wait out
+        self.start_event_loop_thread()
+
+        # Act
+        with patch(f'{MODULE}.HEALTH_PING_INTERVAL', 60):
+            started = time.time()
+            self.middleware.after_worker_boot(broker=None, worker=self.worker(True))
+            appeared = self.wait_for(lambda: os.path.exists(self.ping_file))
+            self.stop_pingers()
+
+        # Assert
+        self.assertTrue(appeared)
+        self.assertLess(time.time() - started, 5)
+
     def test_worker_with_a_dead_thread_does_not_ping(self):
         # Arrange
         self.start_event_loop_thread()

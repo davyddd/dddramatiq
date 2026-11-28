@@ -116,6 +116,9 @@ async def order_expire_periodic_task() -> None: ...
   `run_task_sync` or `get_cron_jobs`.
 - Actors are async functions: a sync actor on the broker makes `setup_tasks()` raise `TypeError` with its name.
   An actor is wrapped once, by the facade that set it up first.
+- Define the actors in a module of the tasks package and export them from its `__init__.py`. A scheduler gets
+  a cron job as a reference, `<module>:<actor>.send`, and APScheduler cannot resolve one whose module is a
+  package `__init__.py`.
 - Declare the facade in a module that imports no task: importing it costs nothing, and the tasks are imported
   when the process sets them up.
 
@@ -179,8 +182,8 @@ middleware=[AsyncIO(), ..., AsyncShutdown(kafka_producer_factory.close, redis_cl
 
 ### HealthCheck
 
-A liveness endpoint for a worker. Every worker process checks itself, all its worker threads are alive and its
-event loop answers, and writes the moment to a file; one more process, forked by dramatiq, serves `/livez`,
+A liveness endpoint for a worker. Every worker process checks itself on boot and then at an interval, all its
+worker threads are alive and its event loop answers, and writes the moment to a file; one more process, forked by dramatiq, serves `/livez`,
 `/readyz` and `/startupz`: 200 while every worker pinged recently, 503 with the reasons otherwise.
 
 | Environment variable | Default | Meaning |
